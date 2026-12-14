@@ -41,14 +41,22 @@ if(NOT MFE_FETCH_PINOCCHIO)
         "reconfigure with -DMFE_FETCH_PINOCCHIO=ON.")
 endif()
 
-find_package(Boost QUIET COMPONENTS filesystem serialization)
-if(NOT Boost_FOUND)
+# CMake 4 removes the FindBoost module (CMP0167), and Pinocchio's own build uses
+# the BoostConfig/custom module from jrl-cmakemodules instead. Check for the
+# required Boost development files directly so this project does not depend on
+# the removed FindBoost module either.
+find_path(MFE_BOOST_INCLUDE_DIR boost/filesystem.hpp)
+find_path(MFE_BOOST_SERIALIZATION_INCLUDE_DIR boost/serialization/serialization.hpp)
+find_library(MFE_BOOST_FILESYSTEM_LIBRARY boost_filesystem)
+find_library(MFE_BOOST_SERIALIZATION_LIBRARY boost_serialization)
+if(NOT MFE_BOOST_INCLUDE_DIR OR NOT MFE_BOOST_SERIALIZATION_INCLUDE_DIR OR
+   NOT MFE_BOOST_FILESYSTEM_LIBRARY OR NOT MFE_BOOST_SERIALIZATION_LIBRARY)
     message(FATAL_ERROR
         "The fetched Pinocchio fallback requires Boost filesystem/serialization. "
         "On Ubuntu install them with:\n"
         "  sudo apt install libboost-filesystem-dev libboost-serialization-dev\n"
-        "Then re-run CMake. Alternatively install Pinocchio system-wide or set "
-        "Boost_DIR/CMAKE_PREFIX_PATH for a custom Boost installation.")
+        "Then re-run CMake. Alternatively install Pinocchio system-wide or point "
+        "CMAKE_PREFIX_PATH at a custom Boost installation.")
 endif()
 
 message(STATUS
