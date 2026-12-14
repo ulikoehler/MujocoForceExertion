@@ -1,0 +1,128 @@
+<mujoco model="fr3 torque interaction">
+  <!--
+    FR3 plant derived from the MuJoCo Menagerie franka_fr3 model (Apache-2.0,
+    see assets/franka_fr3/LICENSE). The body tree, joint layout, masses and
+    inertias are the Menagerie values. Position servos are replaced by
+    gear-one torque motors so the example can run pure gravity compensation.
+    The compact collision STLs are reused as low-poly visual meshes to keep
+    this repository self-contained.
+  -->
+  <compiler angle="radian" meshdir="../assets/franka_fr3" autolimits="true"/>
+  <option integrator="implicitfast" timestep="0.001"/>
+
+  <default>
+    <default class="fr3">
+      <joint damping="0.21" armature="0.195" frictionloss="1.137"/>
+      <default class="visual">
+        <geom type="mesh" group="2" contype="0" conaffinity="0" rgba="0.86 0.87 0.88 1"/>
+      </default>
+      <default class="collision">
+        <geom type="mesh" group="3" mass="0" density="0" rgba="0.2 0.6 1.0 0.25"/>
+      </default>
+      <site size="0.001" rgba="0.5 0.5 0.5 0.3" group="4"/>
+    </default>
+  </default>
+
+  <visual>
+    <headlight diffuse="0.55 0.55 0.55" ambient="0.32 0.32 0.32" specular="0 0 0"/>
+    <rgba haze="0.12 0.18 0.24 1"/>
+    <global azimuth="120" elevation="-20"/>
+  </visual>
+
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1="0.25 0.38 0.55" rgb2="0 0 0" width="512" height="3072"/>
+    <texture type="2d" name="groundplane" builtin="checker" mark="edge" rgb1="0.18 0.23 0.28" rgb2="0.09 0.13 0.17"
+      markrgb="0.65 0.65 0.65" width="300" height="300"/>
+    <material name="groundplane" texture="groundplane" texuniform="true" texrepeat="5 5" reflectance="0.15"/>
+    <material name="fr3_dark" rgba="0.20 0.20 0.20 1"/>
+    <material name="fr3_light" rgba="0.86 0.87 0.88 1"/>
+
+    <mesh name="link0_mesh" file="link0.stl"/>
+    <mesh name="link1_mesh" file="link1.stl"/>
+    <mesh name="link2_mesh" file="link2.stl"/>
+    <mesh name="link3_mesh" file="link3.stl"/>
+    <mesh name="link4_mesh" file="link4.stl"/>
+    <mesh name="link5_mesh" file="link5.stl"/>
+    <mesh name="link6_mesh" file="link6.stl"/>
+    <mesh name="link7_mesh" file="link7.stl"/>
+  </asset>
+
+  <worldbody>
+    <light pos="0 -0.5 2.2" dir="0 0.2 -1" directional="true"/>
+    <geom name="floor" type="plane" size="0 0 0.05" material="groundplane" friction="0.8 0.02 0.002"/>
+    <body name="base" childclass="fr3">
+      <body name="fr3_link0">
+        <geom name="fr3_link0_visual" mesh="link0_mesh" material="fr3_dark" class="visual"/>
+        <geom name="fr3_link0_collision" mesh="link0_mesh" class="collision"/>
+        <body name="fr3_link1" pos="0 0 0.333">
+          <inertial pos="4.128e-07 -0.0181251 -0.0386036" quat="0.998098 -0.0605364 0.00380499 0.0110109"
+            mass="2.92747" diaginertia="0.0239286 0.0227246 0.00610634"/>
+          <joint name="fr3_joint1" axis="0 0 1" range="-2.9007 2.9007"/>
+          <geom name="fr3_link1_visual" material="fr3_light" mesh="link1_mesh" class="visual"/>
+          <geom name="fr3_link1_collision" mesh="link1_mesh" class="collision"/>
+          <body name="fr3_link2" quat="1 -1 0 0">
+            <inertial pos="0.00318289 -0.0743222 0.00881461" quat="0.502599 0.584437 -0.465998 0.434366"
+              mass="2.93554" diaginertia="0.0629567 0.0411924 0.0246371"/>
+            <joint name="fr3_joint2" axis="0 0 1" range="-1.8361 1.8361"/>
+            <geom name="fr3_link2_visual" material="fr3_light" mesh="link2_mesh" class="visual"/>
+            <geom name="fr3_link2_collision" mesh="link2_mesh" class="collision"/>
+            <body name="fr3_link3" pos="0 -0.316 0" quat="1 1 0 0">
+              <inertial pos="0.0407016 -0.00482006 -0.0289731" quat="0.921025 -0.244161 0.155272 0.260745"
+                mass="2.2449" diaginertia="0.0267409 0.0189869 0.0171587"/>
+              <joint name="fr3_joint3" axis="0 0 1" range="-2.9007 2.9007"/>
+              <geom name="fr3_link3_visual" material="fr3_light" mesh="link3_mesh" class="visual"/>
+              <geom name="fr3_link3_collision" mesh="link3_mesh" class="collision"/>
+              <body name="fr3_link4" pos="0.0825 0 0" quat="1 1 0 0">
+                <inertial pos="-0.0459101 0.0630493 -0.00851879" quat="0.438018 0.803311 0.00937812 0.403414"
+                  mass="2.6156" diaginertia="0.05139 0.0372717 0.0160047"/>
+                <joint name="fr3_joint4" axis="0 0 1" range="-3.0770 -0.1169"/>
+                <geom name="fr3_link4_visual" material="fr3_light" mesh="link4_mesh" class="visual"/>
+                <geom name="fr3_link4_collision" mesh="link4_mesh" class="collision"/>
+                <body name="fr3_link5" pos="-0.0825 0.384 0" quat="1 -1 0 0">
+                  <inertial pos="-0.00160396 0.0292536 -0.0972966" quat="0.919031 0.125604 0.0751531 -0.366003"
+                    mass="2.32712" diaginertia="0.0579335 0.0449144 0.0130634"/>
+                  <joint name="fr3_joint5" axis="0 0 1" range="-2.8763 2.8763" armature="0.074" frictionloss="0.763"/>
+                  <geom name="fr3_link5_visual" material="fr3_light" mesh="link5_mesh" class="visual"/>
+                  <geom name="fr3_link5_collision" mesh="link5_mesh" class="collision"/>
+                  <body name="fr3_link6" quat="1 1 0 0">
+                    <inertial pos="0.0597131 -0.0410295 -0.0101693" quat="0.621301 0.552665 0.510011 0.220081"
+                      mass="1.81704" diaginertia="0.0175039 0.0161123 0.00193529"/>
+                    <joint name="fr3_joint6" axis="0 0 1" range="0.4398 4.6216" armature="0.074" frictionloss="0.44"/>
+                    <geom name="fr3_link6_visual" material="fr3_light" mesh="link6_mesh" class="visual"/>
+                    <geom name="fr3_link6_collision" mesh="link6_mesh" class="collision"/>
+                    <body name="fr3_link7" pos="0.088 0 0" quat="1 1 0 0">
+                      <inertial pos="0.00452258 0.00862619 -0.0161633" quat="0.727579 0.0978688 -0.24906 0.63168"
+                        mass="0.627143" diaginertia="0.000223836 0.000223642 5.64132e-07"/>
+                      <joint name="fr3_joint7" axis="0 0 1" range="-3.0508 3.0508" armature="0.074" frictionloss="0.248"/>
+                      <geom name="fr3_link7_visual" material="fr3_light" mesh="link7_mesh" class="visual"/>
+                      <geom name="fr3_link7_collision" mesh="link7_mesh" class="collision"/>
+                      <site name="attachment_site" pos="0 0 0.107"/>
+                    </body>
+                  </body>
+                </body>
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+
+  <actuator>
+    <motor name="fr3_joint1_torque" joint="fr3_joint1" gear="1" ctrlrange="-87 87" forcerange="-87 87"/>
+    <motor name="fr3_joint2_torque" joint="fr3_joint2" gear="1" ctrlrange="-87 87" forcerange="-87 87"/>
+    <motor name="fr3_joint3_torque" joint="fr3_joint3" gear="1" ctrlrange="-87 87" forcerange="-87 87"/>
+    <motor name="fr3_joint4_torque" joint="fr3_joint4" gear="1" ctrlrange="-87 87" forcerange="-87 87"/>
+    <motor name="fr3_joint5_torque" joint="fr3_joint5" gear="1" ctrlrange="-12 12" forcerange="-12 12"/>
+    <motor name="fr3_joint6_torque" joint="fr3_joint6" gear="1" ctrlrange="-12 12" forcerange="-12 12"/>
+    <motor name="fr3_joint7_torque" joint="fr3_joint7" gear="1" ctrlrange="-12 12" forcerange="-12 12"/>
+  </actuator>
+
+  <contact>
+    <exclude body1="fr3_link0" body2="fr3_link1"/>
+  </contact>
+
+  <keyframe>
+    <key name="home" qpos="0 0 0 -1.57079 0 1.57079 -0.7853" ctrl="0 0 0 0 0 0 0"/>
+  </keyframe>
+</mujoco>

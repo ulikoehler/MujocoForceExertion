@@ -1,0 +1,169 @@
+#include "mujoco_force_exertion/force_visualizer.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <optional>
+
+namespace mujoco_force_exertion {
+namespace {
+
+
+mjvGeom makeSphere(const Eigen::Vector3d& center,
+                   double radius,
+                   const std::array<float, 4>& rgba) {
+    mjvGeom geom{};
+    const mjtNum size[3] = {radius, 0.0, 0.0};
+    const mjtNum pos[3] = {center.x(), center.y(), center.z()};
+    mjv_initGeom(&geom, mjGEOM_SPHERE, size, pos, nullptr, rgba.data());
+    geom.objtype = mjOBJ_UNKNOWN;
+    geom.objid = -1;
+    geom.category = mjCAT_DECOR;
+    geom.segid = -1;
+    geom.emission = 0.25f;
+    geom.castshadow = 0;
+    return geom;
+}
+
+std::optional<mjvGeom> makeConnector(const Eigen::Vector3d& from,
+                                     const Eigen::Vector3d& to,
+                                     int type,
+                                     double width,
+                                     const std::array<float, 4>& rgba) {
+    if ((to - from).norm() < 1e-7)
+        return std::nullopt;
+    mjvGeom geom{};
+    mjv_initGeom(&geom, type, nullptr, nullptr, nullptr, rgba.data());
+    const mjtNum f[3] = {from.x(), from.y(), from.z()};
+    const mjtNum t[3] = {to.x(), to.y(), to.z()};
+    mjv_connector(&geom, type, width, f, t);
+    geom.objtype = mjOBJ_UNKNOWN;
+    geom.objid = -1;
+    geom.category = mjCAT_DECOR;
+    geom.segid = -1;
+    geom.emission = 0.45f;
+    geom.castshadow = 0;
+    return geom;
+}
+
+void pushIfPresent(std::vector<mjvGeom>& out, const std::optional<mjvGeom>& geom) {
+    if (geom) out.push_back(*geom);
+}
+
+Eigen::Vector3d scaledVector(const Eigen::Vector3d& vector,
+                             double scale,
+                             double maxLength) {
+    const double length = vector.norm() * scale;
+    if (length <= maxLength || length < 1e-12)
+        return vector * scale;
+    return vector.normalized() * maxLength;
+}
+
+} // namespace
+
+std::array<float, 4> interactionModeColor(InteractionMode mode) {
+    switch (mode) {
+    case InteractionMode::Drag: return {0.10f, 0.90f, 0.25f, 0.95f};
+    case InteractionMode::Push: return {1.00f, 0.48f, 0.04f, 0.95f};
+    case InteractionMode::Kick: return {1.00f, 0.06f, 0.08f, 0.95f};
+    case InteractionMode::Hold: return {0.05f, 0.72f, 1.00f, 0.95f};
+    }
+    return {1.0f, 1.0f, 1.0f, 1.0f};
+}
+
+std::vector<mjvGeom> makeForceVisualizationGeoms(
+    const InteractionSnapshot& snapshot,
+    const ForceVisualizationSettings& settings) {
+    std::vector<mjvGeom> out;
+    if (!settings.enabled || !snapshot.visible)
+        return out;
+
+    std::array<float, 4> color = interactionModeColor(snapshot.mode);
+    if (!snapshot.wrenchActive)
+        color[3] = 0.48f;
+
+    out.push_back(makeSphere(snapshot.attachWorld,
+                             settings.attachMarkerRadius,
+                             {1.0f, 1.0f, 1.0f, 0.90f}));
+
+    const double forceNorm = snapshot.forceWorld.norm();
+    if (forceNorm > 1e-8) {
+        const Eigen::Vector3d visualForce = scaledVector(
+            snapshot.forceWorld, settings.meterPerNewton, settings.maxArrowLength);
+        pushIfPresent(out, makeConnector(snapshot.attachWorld,
+                                         snapshot.attachWorld + visualForce,
+                                         mjGEOM_ARROW,
+                                         settings.arrowWidth,
+                                         color));
+    }
+
+    if (settings.showWorldComponents && forceNorm > 1e-8) {
+        const std::array<Eigen::Vector3d, 3> axes = {
+            Eigen::Vector3d::UnitX(), Eigen::Vector3d::UnitY(), Eigen::Vector3d::UnitZ()};
+        const std::array<std::array<float, 4>, 3> componentColors = {{
+            {1.0f, 0.15f, 0.15f, 0.34f},
+            {0.15f, 1.0f, 0.15f, 0.34f},
+            {0.20f, 0.40f, 1.0f, 0.34f},
+        }};
+        for (int i = 0; i < 3; ++i) {
+            const Eigen::Vector3d component = axes[i] * snapshot.forceWorld[i];
+            if (component.norm() < 1e-8)
+                continue;
+            const Eigen::Vector3d visual = scaledVector(
+                component, settings.meterPerNewton, settings.maxArrowLength);
+            pushIfPresent(out, makeConnector(snapshot.attachWorld,
+                                             snapshot.attachWorld + visual,
+                                             mjGEOM_ARROW1,
+                                             settings.arrowWidth * 0.38,
+                                             componentColors[i]));
+        }
+    }
+
+    if (settings.showTorque && snapshot.torqueWorld.norm() > 1e-8) {
+        const Eigen::Vector3d visualTorque = scaledVector(
+            snapshot.torqueWorld, settings.meterPerNewtonMeter, settings.maxArrowLength);
+        pushIfPresent(out, makeConnector(snapshot.bodyComWorld,
+                                         snapshot.bodyComWorld + visualTorque,
+                                         mjGEOM_ARROW2,
+                                         settings.arrowWidth * 0.55,
+                                         {1.0f, 0.05f, 1.0f, 0.55f}));
+    }
+
+    if (settings.showCommandVector &&
+        (snapshot.commandEndWorld - snapshot.grabWorld).norm() > 1e-7) {
+        pushIfPresent(out, makeConnector(snapshot.grabWorld,
+                                         snapshot.commandEndWorld,
+                                         mjGEOM_LINE,
+                                         2.0,
+                                         {1.0f, 1.0f, 1.0f, 0.62f}));
+        out.push_back(makeSphere(snapshot.grabWorld,
+                                 settings.attachMarkerRadius * 0.8,
+                                 {1.0f, 1.0f, 1.0f, 0.55f}));
+    }
+
+    if (settings.showTarget && snapshot.hasTarget) {
+        pushIfPresent(out, makeConnector(snapshot.attachWorld,
+                                         snapshot.targetWorld,
+                                         mjGEOM_LINE,
+                                         1.5,
+                                         {color[0], color[1], color[2], 0.34f}));
+        out.push_back(makeSphere(snapshot.targetWorld,
+                                 settings.targetMarkerRadius,
+                                 {color[0], color[1], color[2], 0.72f}));
+    }
+
+    return out;
+}
+
+int appendGeomsToScene(mjvScene& scene, const std::vector<mjvGeom>& geoms) {
+    const int capacity = scene.maxgeom - scene.ngeom;
+    const int count = std::min<int>(capacity, static_cast<int>(geoms.size()));
+    if (count > 0) {
+        std::memcpy(scene.geoms + scene.ngeom, geoms.data(),
+                    static_cast<size_t>(count) * sizeof(mjvGeom));
+        scene.ngeom += count;
+    }
+    return static_cast<int>(geoms.size()) - count;
+}
+
+} // namespace mujoco_force_exertion
