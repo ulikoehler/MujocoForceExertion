@@ -44,6 +44,15 @@ Display-free checks:
 ## Dependencies
 
 Pinocchio is expected at `/opt/openrobots` by default and can be overridden
-with `-DPINOCCHIO_ROOT=...`. MuJoCo, GLFW, ImGui, and Eigen are fetched or
-found by CMake. The FR3 meshes are the compact collision STLs from MuJoCo
-Menagerie; their Apache-2.0 license is in `assets/franka_fr3/LICENSE`.
+with `-DPINOCCHIO_ROOT=...` or standard `CMAKE_PREFIX_PATH`/`pinocchio_DIR`
+settings. If no installation is found, `MFE_FETCH_PINOCCHIO=ON` (default)
+fetches a minimal source build of Pinocchio 4.1.0; this fallback intentionally
+disables parsers, collision, Python, examples, tests, and template
+instantiation because the project only needs scalar rigid-body dynamics. The
+fallback requires Ubuntu packages `libboost-filesystem-dev` and
+`libboost-serialization-dev`. Use `-DMFE_FORCE_FETCH_PINOCCHIO=ON` to test the
+fallback even on machines with Pinocchio installed.
+
+MuJoCo, GLFW, ImGui, and Eigen are fetched or found by CMake. The FR3 meshes
+are the compact collision STLs from MuJoCo Menagerie; their Apache-2.0 license
+is in `assets/franka_fr3/LICENSE`.

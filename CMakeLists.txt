@@ -20,7 +20,7 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 list(APPEND CMAKE_PREFIX_PATH "${PINOCCHIO_ROOT}")
 
 include(ResolveEigen)
-find_package(pinocchio REQUIRED)
+include(ResolvePinocchio)
 
 # MuJoCo is used by the reusable interaction library itself. Prefer a system
 # installation and otherwise fetch the same prebuilt release lineage used by
@@ -72,7 +72,7 @@ add_library(mfx::pinocchio_gravity ALIAS pinocchio_gravity)
 target_include_directories(pinocchio_gravity PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>)
-target_link_libraries(pinocchio_gravity PUBLIC Eigen3::Eigen pinocchio::pinocchio_default)
+target_link_libraries(pinocchio_gravity PUBLIC Eigen3::Eigen ${MFE_PINOCCHIO_TARGET})
 target_compile_features(pinocchio_gravity PUBLIC cxx_std_20)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(pinocchio_gravity PRIVATE -Wall -Wextra -Wpedantic)
@@ -86,7 +86,7 @@ add_library(mfx::fr3_pinocchio ALIAS fr3_pinocchio)
 target_include_directories(fr3_pinocchio PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>)
-target_link_libraries(fr3_pinocchio PUBLIC Eigen3::Eigen pinocchio::pinocchio_default)
+target_link_libraries(fr3_pinocchio PUBLIC Eigen3::Eigen ${MFE_PINOCCHIO_TARGET})
 target_compile_features(fr3_pinocchio PUBLIC cxx_std_20)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(fr3_pinocchio PRIVATE -Wall -Wextra -Wpedantic)
