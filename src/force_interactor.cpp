@@ -17,6 +17,14 @@ Eigen::Vector3d bodyPointWorld(const mjData& data,
             data.xpos[3 * body + 2] + rotated[2]};
 }
 
+Eigen::Vector3d bodyRotateVector(const mjData& data,
+                                 int body,
+                                 const Eigen::Vector3d& localVector) {
+    mjtNum rotated[3];
+    mju_mulMatVec(rotated, data.xmat + 9 * body, localVector.data(), 3, 3);
+    return {rotated[0], rotated[1], rotated[2]};
+}
+
 Eigen::Vector3d bodyOriginWorld(const mjData& data, int body) {
     return {data.xpos[3 * body], data.xpos[3 * body + 1], data.xpos[3 * body + 2]};
 }
@@ -39,6 +47,7 @@ const char* interactionModeName(InteractionMode mode) {
     case InteractionMode::Push: return "Push";
     case InteractionMode::Kick: return "Kick";
     case InteractionMode::Hold: return "Hold";
+    case InteractionMode::Twist: return "Twist";
     }
     return "Unknown";
 }
@@ -84,6 +93,7 @@ bool ForceInteractor::begin(const PickResult& pick,
     phase_ = InteractionPhase::PointerCapture;
     hasPreviousAttach_ = false;
     attachVelocityWorld_.setZero();
+    twistGeometryResolved_ = false;
     snapshot_ = InteractionSnapshot{};
     snapshot_.visible = true;
     snapshot_.mode = captureMode_;
@@ -117,6 +127,7 @@ void ForceInteractor::end(double time) {
     switch (captureMode_) {
     case InteractionMode::Drag:
     case InteractionMode::Push:
+    case InteractionMode::Twist:
         clearSelection();
         break;
     case InteractionMode::Kick:
@@ -183,6 +194,10 @@ bool ForceInteractor::computeWrench(const mjModel& model,
     bool hasTarget = false;
     bool applyForce = false;
     Eigen::Vector3d kickImpulse = Eigen::Vector3d::Zero();
+    Eigen::Vector3d twistAxisWorld = Eigen::Vector3d::Zero();
+    Eigen::Vector3d twistAxisRefWorld = Eigen::Vector3d::Zero();
+    double twistAngle = 0.0;
+    double twistRadius = 0.0;
 
     if (phase_ == InteractionPhase::PointerCapture) {
         switch (captureMode_) {
@@ -192,10 +207,75 @@ bool ForceInteractor::computeWrench(const mjModel& model,
             hasTarget = true;
             applyForce = true;
             break;
-        case InteractionMode::Push:
-            desiredForce = settings.pushGain * commandDisplacement_;
+        case InteractionMode::Push: {
+            Eigen::Vector3d effectiveCommand = commandDisplacement_;
+            const double strokeLength = effectiveCommand.norm();
+            if (strokeLength > settings.pushMaxDistance && strokeLength > 1e-12)
+                effectiveCommand *= settings.pushMaxDistance / strokeLength;
+            double scale = 1.0;
+            if (settings.pushDistanceScale)
+                scale = settings.pushDistanceScale(effectiveCommand.norm());
+            desiredForce = scale * settings.pushGain * effectiveCommand;
             applyForce = true;
             break;
+        }
+        case InteractionMode::Twist: {
+            if (!twistGeometryResolved_) {
+                twistGeometryResolved_ = true;
+                if (settings.twistAxisOverrideEnabled) {
+                    twistAxisLocal_ =
+                        settings.twistAxisLocalOverride.norm() > 1e-12
+                            ? settings.twistAxisLocalOverride.normalized()
+                            : Eigen::Vector3d::UnitZ();
+                    // Without geom information the best available reference is
+                    // the axis line through the body origin.
+                    twistAxisRefLocal_ = twistAxisLocal_ *
+                        twistAxisLocal_.dot(selection_.localPoint);
+                } else {
+                    Eigen::Quaterniond geomQuat =
+                        Eigen::Quaterniond::Identity();
+                    Eigen::Vector3d geomPos = Eigen::Vector3d::Zero();
+                    const int geom = selection_.geom;
+                    if (geom >= 0 && geom < model.ngeom) {
+                        geomQuat = Eigen::Quaterniond(
+                            model.geom_quat[4 * geom], model.geom_quat[4 * geom + 1],
+                            model.geom_quat[4 * geom + 2], model.geom_quat[4 * geom + 3]);
+                        geomPos = {model.geom_pos[3 * geom],
+                                   model.geom_pos[3 * geom + 1],
+                                   model.geom_pos[3 * geom + 2]};
+                    }
+                    // MuJoCo cylinders and capsules are aligned with the local
+                    // z axis of their geom frame; for meshes this is still the
+                    // best available cylinder-axis estimate.
+                    twistAxisLocal_ = geomQuat.toRotationMatrix().col(2);
+                    if (twistAxisLocal_.norm() < 1e-12)
+                        twistAxisLocal_ = Eigen::Vector3d::UnitZ();
+                    twistAxisLocal_.normalize();
+                    twistAxisRefLocal_ = geomPos;
+                }
+            }
+
+            twistAxisWorld = bodyRotateVector(data, body, twistAxisLocal_);
+            if (twistAxisWorld.norm() > 1e-12)
+                twistAxisWorld.normalize();
+            twistAxisRefWorld = bodyPointWorld(data, body, twistAxisRefLocal_);
+            Eigen::Vector3d radial = attachWorld - twistAxisRefWorld;
+            radial -= twistAxisWorld * twistAxisWorld.dot(radial);
+            twistRadius = radial.norm();
+            if (twistRadius > 1e-9 && twistAxisWorld.norm() > 1e-12) {
+                const Eigen::Vector3d tangent =
+                    twistAxisWorld.cross(radial / twistRadius);
+                twistAngle = tangent.dot(commandDisplacement_) / twistRadius;
+                twistAngle = std::clamp(twistAngle, -settings.twistMaxAngle,
+                                        settings.twistMaxAngle);
+                double scale = 1.0;
+                if (settings.twistAngleScale)
+                    scale = settings.twistAngleScale(twistAngle);
+                desiredForce = tangent * (settings.twistGain * twistAngle * scale);
+            }
+            applyForce = true;
+            break;
+        }
         case InteractionMode::Kick: {
             // Aiming preview only. Show the peak force that the currently
             // drawn stroke would produce, but do not apply it to the plant.
@@ -257,6 +337,10 @@ bool ForceInteractor::computeWrench(const mjModel& model,
     snapshot_.commandDisplacement = commandDisplacement_;
     snapshot_.depthOffset = depthOffset_;
     snapshot_.kickImpulse = kickImpulse;
+    snapshot_.twistAxisWorld = twistAxisWorld;
+    snapshot_.twistAxisRefWorld = twistAxisRefWorld;
+    snapshot_.twistAngle = twistAngle;
+    snapshot_.twistRadius = twistRadius;
 
     if (!applyForce)
         return false;
@@ -282,10 +366,27 @@ void ForceInteractor::updateSnapshotCommon(const mjModel& /*model*/,
     snapshot_.geom = selection_.geom;
     snapshot_.grabWorld = grabWorld_;
     snapshot_.attachWorld = attachWorld;
+    snapshot_.attachLocal = selection_.localPoint;
     snapshot_.bodyOriginWorld = bodyOriginWorld(data, selection_.body);
     snapshot_.bodyComWorld = bodyComWorld(data, selection_.body);
     snapshot_.forceWorld = forceWorld;
     snapshot_.torqueWorld = torqueWorld;
+}
+
+void accumulateWrenchInMuJoCo(const mjModel& model,
+                              mjData& data,
+                              const InteractionWrench& wrench) {
+    if (wrench.body < 0)
+        return;
+    // mj_applyFT understands force application at an arbitrary world-space
+    // point and embeds the induced moment in the point Jacobian. No extra
+    // torque is passed; the snapshot moment is the moment induced by the same
+    // point force about the body centre of mass.
+    const mjtNum force[3] = {wrench.forceWorld.x(), wrench.forceWorld.y(),
+                             wrench.forceWorld.z()};
+    const mjtNum point[3] = {wrench.pointWorld.x(), wrench.pointWorld.y(),
+                             wrench.pointWorld.z()};
+    mj_applyFT(&model, &data, force, nullptr, point, wrench.body, data.qfrc_applied);
 }
 
 bool ForceInteractor::applyToMuJoCo(const mjModel& model,
@@ -301,13 +402,7 @@ bool ForceInteractor::applyToMuJoCo(const mjModel& model,
     if (!computeWrench(model, data, time, dt, wrench))
         return false;
 
-    // mj_applyFT understands force application at an arbitrary world-space
-    // point and embeds the induced moment in the point Jacobian. No extra
-    // torque is passed; the snapshot moment is the moment induced by the same
-    // point force about the body centre of mass.
-    const mjtNum force[3] = {wrench.forceWorld.x(), wrench.forceWorld.y(), wrench.forceWorld.z()};
-    const mjtNum point[3] = {wrench.pointWorld.x(), wrench.pointWorld.y(), wrench.pointWorld.z()};
-    mj_applyFT(&model, &data, force, nullptr, point, wrench.body, data.qfrc_applied);
+    accumulateWrenchInMuJoCo(model, data, wrench);
     return true;
 }
 

@@ -5,9 +5,12 @@
 
 #include "mujoco_force_exertion/camera_projection.hpp"
 #include "mujoco_force_exertion/force_interactor.hpp"
+#include "mujoco_force_exertion/force_recall.hpp"
 #include "mujoco_force_exertion/force_visualizer.hpp"
 #include "mujoco_force_exertion/fr3_pinocchio.hpp"
+#include "mujoco_force_exertion/mass_attachment.hpp"
 #include "mujoco_force_exertion/pinocchio_gravity_compensator.hpp"
+#include "mujoco_force_exertion/surface_utils.hpp"
 
 #include <mujoco/mujoco.h>
 #include <GLFW/glfw3.h>
@@ -22,6 +25,7 @@
 #include <cstdio>
 #include <cstring>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -49,7 +53,21 @@ struct App {
 
     PinocchioGravityCompensator compensator{makeFr3PinocchioModel()};
     ForceInteractor interactor;
+    ForceRecall recall;
+    MassAttachmentManager massAttachments;
     ForceVisualizationSettings forceVizSettings;
+
+    // GUI state for the extended tools: recall capture frame, mass-sphere
+    // parameters, and whether the next left-click glues on a mass sphere
+    // instead of starting a force interaction.
+    int recallFrameSelection = static_cast<int>(ForceReferenceFrame::WorldAbsolute);
+    bool armMassAttach = false;
+    double massSphereMass = 0.5;
+    double massSphereRadius = 0.03;
+    bool limitPushDistance = false;
+    double pushMaxDistance = 0.15;
+    bool limitTwistAngle = false;
+    double twistMaxAngleDeg = 90.0;
 
     bool gravityCompensation = true;
     bool running = true;
@@ -100,6 +118,9 @@ void updateInteractionPointer(App& app, GLFWwindow* window) {
 }
 
 void resetSimulation(App& app) {
+    // Attached mass spheres edit the model itself, so they must be removed
+    // before resetting the state; clear() restores the original inertia.
+    app.massAttachments.clear(*app.model, *app.data);
     mj_resetDataKeyframe(app.model, app.data, 0);
     mj_forward(app.model, app.data);
     app.interactor.cancel();
@@ -132,14 +153,29 @@ void mouseButtonCallback(GLFWwindow* window, int button, int action, int mods) {
                 app.scene.ngeom = decoratedCount;
 
                 if (pick.valid()) {
-                    const auto initialPlanePoint = projection.worldOnPlaneThroughWindow(
-                        x, y, pick.worldPoint, projection.forward());
-                    if (initialPlanePoint &&
-                        app.interactor.begin(pick, *initialPlanePoint,
-                                             projection.forward(), app.data->time)) {
-                        app.interactionCaptured = true;
-                        app.interactionPlaneNormal = projection.forward();
-                        startedInteraction = true;
+                    // Mass-attach arming takes precedence over force
+                    // interaction: the click glues a sphere onto the picked
+                    // surface point instead of grabbing it.
+                    if (app.armMassAttach) {
+                        const Eigen::Vector3d normalWorld = estimateSurfaceNormalWorld(
+                            *app.model, *app.data, pick.geom, pick.worldPoint);
+                        const Eigen::Vector3d normalLocal =
+                            worldToBodyVector(*app.data, pick.body, normalWorld);
+                        app.massAttachments.attach(*app.model, *app.data, pick.body,
+                                                   pick.localPoint, normalLocal,
+                                                   app.massSphereMass, app.massSphereRadius);
+                        app.armMassAttach = false;
+                        startedInteraction = true; // consume the click
+                    } else {
+                        const auto initialPlanePoint = projection.worldOnPlaneThroughWindow(
+                            x, y, pick.worldPoint, projection.forward());
+                        if (initialPlanePoint &&
+                            app.interactor.begin(pick, *initialPlanePoint,
+                                                 projection.forward(), app.data->time)) {
+                            app.interactionCaptured = true;
+                            app.interactionPlaneNormal = projection.forward();
+                            startedInteraction = true;
+                        }
                     }
                 }
             }
@@ -236,9 +272,20 @@ void keyCallback(GLFWwindow* window, int key, int scancode, int action, int mods
     case GLFW_KEY_2: app.interactor.setMode(InteractionMode::Push); break;
     case GLFW_KEY_3: app.interactor.setMode(InteractionMode::Kick); break;
     case GLFW_KEY_4: app.interactor.setMode(InteractionMode::Hold); break;
+    case GLFW_KEY_5: app.interactor.setMode(InteractionMode::Twist); break;
     case GLFW_KEY_SPACE: app.running = !app.running; break;
     case GLFW_KEY_R: resetSimulation(app); break;
     case GLFW_KEY_C: app.interactor.cancel(); break;
+    case GLFW_KEY_B:
+        // Capture the currently displayed force vector as a recallable stored
+        // force in the reference frame selected in the panel.
+        app.recall.captureInteraction(
+            *app.model, *app.data, app.interactor,
+            static_cast<ForceReferenceFrame>(app.recallFrameSelection));
+        break;
+    case GLFW_KEY_M:
+        app.armMassAttach = !app.armMassAttach;
+        break;
     case GLFW_KEY_F:
         app.forceVizSettings.enabled = !app.forceVizSettings.enabled;
         break;
@@ -308,6 +355,13 @@ void drawModeHelp(InteractionMode mode) {
             "the commanded spring target, depending on the hold behavior "
             "setting, until Cancel/Esc/C.");
         break;
+    case InteractionMode::Twist:
+        ImGui::TextWrapped(
+            "Twist: virtually grip a cylindrical surface and turn it. The "
+            "tangential mouse stroke is converted into a twist angle about the "
+            "cylinder axis, producing a tangential turning force at the "
+            "gripped point.");
+        break;
     }
 }
 
@@ -339,10 +393,12 @@ void drawHud(App& app) {
 
     const ImGuiIO& io = ImGui::GetIO();
     constexpr float hudWidth = 280.0f;
-    int hudRows = interacting ? 8 : 6;
+    int hudRows = interacting ? 9 : 7;
     if (interacting && mode == InteractionMode::Hold)
         ++hudRows;
     if (interacting && mode == InteractionMode::Kick && snapshot.kickImpulse.norm() > 1e-9)
+        ++hudRows;
+    if (interacting && mode == InteractionMode::Twist)
         ++hudRows;
     const float hudHeight = 2.0f * ImGui::GetStyle().WindowPadding.y +
                             hudRows * ImGui::GetTextLineHeightWithSpacing() + 4.0f;
@@ -392,9 +448,19 @@ void drawHud(App& app) {
             ImGui::Text("hold: %s", holdBehaviorName(app.interactor.settings.holdBehavior));
         if (mode == InteractionMode::Kick && snapshot.kickImpulse.norm() > 1e-9)
             ImGui::Text("kick impulse %.2f Ns", snapshot.kickImpulse.norm());
+        if (mode == InteractionMode::Twist)
+            ImGui::Text("twist %+.2f rad   radius %.3f m",
+                        snapshot.twistAngle, snapshot.twistRadius);
     } else {
         ImGui::TextDisabled("left-click a robot geometry to begin");
     }
+
+    int activeStored = 0;
+    for (const StoredForceEntry& entry : app.recall.entries())
+        activeStored += entry.active ? 1 : 0;
+    ImGui::Text("stored %d/%zu   masses %zu",
+                activeStored, app.recall.entries().size(),
+                app.massAttachments.attachments().size());
 
     ImGui::TextDisabled("H hide HUD   F vectors");
     ImGui::End();
@@ -413,6 +479,8 @@ void drawPanel(App& app) {
     ImGui::RadioButton("Kick (3)", &mode, static_cast<int>(InteractionMode::Kick));
     ImGui::SameLine();
     ImGui::RadioButton("Hold (4)", &mode, static_cast<int>(InteractionMode::Hold));
+    ImGui::SameLine();
+    ImGui::RadioButton("Twist (5)", &mode, static_cast<int>(InteractionMode::Twist));
     app.interactor.setMode(static_cast<InteractionMode>(mode));
     drawModeHelp(app.interactor.mode());
 
@@ -447,8 +515,114 @@ void drawPanel(App& app) {
                          "latched force\0position target\0"))
             app.interactor.settings.holdBehavior =
                 static_cast<HoldBehavior>(holdBehavior);
+        sliderDouble("twist gain [N/rad]", app.interactor.settings.twistGain,
+                     5.0, 500.0);
+
+        // The programmatic interface uses infinity for unlimited travel; the
+        // GUI exposes the same behaviour through enable checkboxes.
+        ImGui::Checkbox("limit push distance", &app.limitPushDistance);
+        if (app.limitPushDistance) {
+            ImGui::SameLine();
+            sliderDouble("##pushmaxdist", app.pushMaxDistance, 0.02, 0.6, "%.2f m");
+        }
+        app.interactor.settings.pushMaxDistance =
+            app.limitPushDistance ? app.pushMaxDistance
+                                  : std::numeric_limits<double>::infinity();
+        ImGui::Checkbox("limit twist angle", &app.limitTwistAngle);
+        if (app.limitTwistAngle) {
+            ImGui::SameLine();
+            sliderDouble("##twistmaxangle", app.twistMaxAngleDeg, 5.0, 360.0, "%.0f deg");
+        }
+        constexpr double kDegToRad = 3.14159265358979323846 / 180.0;
+        app.interactor.settings.twistMaxAngle =
+            app.limitTwistAngle ? app.twistMaxAngleDeg * kDegToRad
+                                : std::numeric_limits<double>::infinity();
+        ImGui::Checkbox("override twist axis (body z)", &app.interactor.settings.twistAxisOverrideEnabled);
         sliderDouble("wheel depth step", app.interactor.settings.depthScrollStep,
                      0.002, 0.15, "%.3f");
+    }
+
+    if (ImGui::CollapsingHeader("Stored forces (recall)", ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::TextWrapped(
+            "Store the live interaction force as a recallable point force. "
+            "World-absolute forces keep their direction in world space; "
+            "surface-relative forces rotate with the surface frame at the "
+            "force point.");
+        ImGui::Combo("reference frame", &app.recallFrameSelection,
+                     "world absolute\0surface relative\0");
+        if (ImGui::Button("store current force (B)")) {
+            app.recall.captureInteraction(
+                *app.model, *app.data, app.interactor,
+                static_cast<ForceReferenceFrame>(app.recallFrameSelection));
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("clear stored"))
+            app.recall.clear();
+
+        int eraseId = -1;
+        for (const StoredForceEntry& entry : app.recall.entries()) {
+            ImGui::PushID(entry.id);
+            bool active = entry.active;
+            if (ImGui::Checkbox("##active", &active))
+                app.recall.setActive(entry.id, active);
+            ImGui::SameLine();
+            const Eigen::Vector3d forceWorld =
+                app.recall.forceWorld(*app.model, *app.data, entry);
+            ImGui::Text("#%d %s %.1f N @ %s", entry.id,
+                        forceReferenceFrameName(entry.frame),
+                        forceWorld.norm(),
+                        bodyNameOrUnknown(*app.model, entry.body));
+            ImGui::SameLine();
+            if (ImGui::SmallButton("delete"))
+                eraseId = entry.id;
+            ImGui::PopID();
+        }
+        if (eraseId >= 0)
+            app.recall.erase(eraseId);
+        if (app.recall.entries().empty())
+            ImGui::TextDisabled("no stored forces yet");
+    }
+
+    if (ImGui::CollapsingHeader("Mass spheres", ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::TextWrapped(
+            "Glue a virtual mass sphere onto a surface point. The sphere "
+            "becomes part of the rigid-body inertia, so gravity and dynamics "
+            "act on it — the Pinocchio gravity compensator does not know "
+            "about the payload.");
+        auto sliderDouble = [](const char* label, double& value, double lo, double hi,
+                               const char* format = "%.2f") {
+            float v = static_cast<float>(value);
+            if (ImGui::SliderFloat(label, &v, static_cast<float>(lo),
+                                   static_cast<float>(hi), format))
+                value = static_cast<double>(v);
+        };
+        sliderDouble("sphere mass [kg]", app.massSphereMass, 0.05, 5.0);
+        sliderDouble("sphere radius [m]", app.massSphereRadius, 0.01, 0.10, "%.3f");
+        ImGui::Checkbox("arm attach on next click (M)", &app.armMassAttach);
+        if (app.armMassAttach)
+            ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.1f, 1.0f),
+                               "click a robot surface to glue the sphere on");
+
+        int removeId = -1;
+        for (const MassAttachment& attachment : app.massAttachments.attachments()) {
+            ImGui::PushID(attachment.id + 100000);
+            ImGui::Text("#%d %.2f kg r=%.3f m @ %s", attachment.id,
+                        attachment.mass, attachment.radius,
+                        bodyNameOrUnknown(*app.model, attachment.body));
+            ImGui::SameLine();
+            if (ImGui::SmallButton("remove"))
+                removeId = attachment.id;
+            ImGui::PopID();
+        }
+        if (removeId >= 0)
+            app.massAttachments.remove(*app.model, *app.data, removeId);
+        if (app.massAttachments.attachments().empty())
+            ImGui::TextDisabled("no attached masses");
+        else {
+            ImGui::Text("total attached: %.2f kg", app.massAttachments.totalAttachedMass());
+            if (ImGui::SmallButton("remove all"))
+                app.massAttachments.clear(*app.model, *app.data);
+        }
     }
 
     if (ImGui::CollapsingHeader("Visualization", ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -458,6 +632,9 @@ void drawPanel(App& app) {
         ImGui::Checkbox("show target marker", &app.forceVizSettings.showTarget);
         ImGui::Checkbox("show XYZ components", &app.forceVizSettings.showWorldComponents);
         ImGui::Checkbox("show induced moment", &app.forceVizSettings.showTorque);
+        ImGui::Checkbox("show twist axis", &app.forceVizSettings.showTwistAxis);
+        ImGui::Checkbox("show stored forces", &app.forceVizSettings.showStoredForces);
+        ImGui::Checkbox("show mass spheres", &app.forceVizSettings.showMassSpheres);
         float arrowScale = static_cast<float>(app.forceVizSettings.meterPerNewton);
         if (ImGui::SliderFloat("arrow scale [m/N]", &arrowScale, 0.001f, 0.015f, "%.4f"))
             app.forceVizSettings.meterPerNewton = static_cast<double>(arrowScale);
@@ -501,7 +678,8 @@ void drawPanel(App& app) {
     ImGui::BulletText("Mouse wheel while captured adds the third component along camera forward.");
     ImGui::BulletText("Rotate the camera before picking to orient the force plane in world coordinates.");
     ImGui::BulletText("Alt+left or empty-space drag: orbit. Right drag: pan. Middle/wheel: zoom.");
-    ImGui::BulletText("Keys: 1-4 mode, Space run/pause, R reset, C cancel, F vectors, H HUD.");
+    ImGui::BulletText("Keys: 1-5 mode, Space run/pause, R reset, C cancel, B store force,");
+    ImGui::BulletText("M arm mass attach, F vectors, H HUD.");
 
     ImGui::End();
 }
@@ -520,6 +698,11 @@ void stepOnce(App& app) {
 
     app.interactor.applyToMuJoCo(*app.model, *app.data, app.data->time,
                                  app.model->opt.timestep);
+    // Active recalled forces are independent of the interactive capture and
+    // accumulate additively into the same generalized force channel.
+    for (const InteractionWrench& wrench :
+         app.recall.computeWrenches(*app.model, *app.data))
+        accumulateWrenchInMuJoCo(*app.model, *app.data, wrench);
     mj_step(app.model, app.data);
 }
 
@@ -860,6 +1043,25 @@ int main(int argc, char** argv) {
         const std::vector<mjvGeom> forceGeoms = makeForceVisualizationGeoms(
             app.interactor.snapshot(), app.forceVizSettings);
         appendGeomsToScene(app.scene, forceGeoms);
+        std::vector<StoredForceVisual> storedVisuals;
+        for (const StoredForceEntry& entry : app.recall.entries()) {
+            StoredForceVisual visual;
+            visual.pointWorld = app.recall.pointWorld(*app.data, entry);
+            visual.forceWorld = app.recall.forceWorld(*app.model, *app.data, entry);
+            visual.active = entry.active;
+            storedVisuals.push_back(visual);
+        }
+        appendGeomsToScene(app.scene,
+                           makeStoredForceGeoms(storedVisuals, app.forceVizSettings));
+        std::vector<MassSphereVisual> sphereVisuals;
+        for (const MassAttachment& attachment : app.massAttachments.attachments()) {
+            MassSphereVisual visual;
+            visual.centerWorld = app.massAttachments.centerWorld(*app.data, attachment);
+            visual.radius = attachment.radius;
+            sphereVisuals.push_back(visual);
+        }
+        appendGeomsToScene(app.scene,
+                           makeMassSphereGeoms(sphereVisuals, app.forceVizSettings));
 
         const mjrRect viewport{0, 0, framebufferWidth, framebufferHeight};
         mjr_render(viewport, &app.scene, &app.context);

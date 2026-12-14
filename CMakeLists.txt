@@ -107,7 +107,10 @@ set_target_properties(mujoco::mujoco PROPERTIES
 add_library(mujoco_force_exertion
     src/camera_projection.cpp
     src/force_interactor.cpp
+    src/force_recall.cpp
     src/force_visualizer.cpp
+    src/mass_attachment.cpp
+    src/surface_utils.cpp
 )
 add_library(mfx::mujoco_force_exertion ALIAS mujoco_force_exertion)
 target_include_directories(mujoco_force_exertion PUBLIC
@@ -207,6 +210,8 @@ if(MFE_BUILD_TESTS)
     foreach(test_name IN ITEMS
             test_camera_projection
             test_force_interactor
+            test_force_recall
+            test_mass_attachment
             test_dynamic_exertion
             test_gravity_compensation)
         add_executable(${test_name} tests/${test_name}.cpp)

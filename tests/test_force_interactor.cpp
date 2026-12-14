@@ -183,6 +183,133 @@ int main() {
                 return fail("latched-force Hold does not preserve the final stroke force");
             latched.cancel();
         }
+
+        {
+            // pushMaxDistance clamps the effective stroke: beyond the maximum
+            // pushing distance the force must stop growing.
+            ForceInteractor interactor;
+            interactor.setMode(InteractionMode::Push);
+            interactor.settings.pushMaxDistance = 0.05;
+            if (!interactor.begin(fixture.pick, planeReference, viewForward, 0.0))
+                return fail("Push clamp begin failed");
+            const Eigen::Vector3d longStroke(0.0, 0.30, 0.0);
+            interactor.updatePointerOnPlane(planeReference + longStroke);
+            if (!interactor.computeWrench(*fixture.model, *fixture.data, 0.001, 0.001, wrench))
+                return fail("clamped Push produced no wrench");
+            if (!near(wrench.forceWorld.norm(),
+                      interactor.settings.pushGain * 0.05, 1e-9))
+                return fail("pushMaxDistance did not clamp the push force magnitude");
+            if (!vectorNear(wrench.forceWorld.normalized(), longStroke.normalized(), 1e-9))
+                return fail("clamped Push changed the force direction");
+
+            // pushDistanceScale implements a distance-variable force law.
+            interactor.settings.pushDistanceScale = [](double distance) {
+                return distance > 0.0 ? 2.0 : 1.0;
+            };
+            if (!interactor.computeWrench(*fixture.model, *fixture.data, 0.002, 0.001, wrench))
+                return fail("scaled Push produced no wrench");
+            if (!near(wrench.forceWorld.norm(),
+                      2.0 * interactor.settings.pushGain * 0.05, 1e-9))
+                return fail("pushDistanceScale did not scale the push force");
+            interactor.cancel();
+        }
+
+        // Shared twist grip geometry: an off-axis pick point with the
+        // override axis (body-frame z) passing through the body origin.
+        PickResult twistPick = fixture.pick;
+        twistPick.localPoint = Eigen::Vector3d(0.05, 0.0, 0.04);
+        {
+            mjtNum rotated[3];
+            mju_mulMatVec(rotated, fixture.data->xmat + 9 * fixture.body,
+                          twistPick.localPoint.data(), 3, 3);
+            twistPick.worldPoint = Eigen::Vector3d(
+                fixture.data->xpos[3 * fixture.body] + rotated[0],
+                fixture.data->xpos[3 * fixture.body + 1] + rotated[1],
+                fixture.data->xpos[3 * fixture.body + 2] + rotated[2]);
+        }
+        const int twistBody = fixture.body;
+        Eigen::Matrix3d twistBodyRot;
+        for (int row = 0; row < 3; ++row)
+            for (int col = 0; col < 3; ++col)
+                twistBodyRot(row, col) = fixture.data->xmat[9 * twistBody + 3 * row + col];
+        const Eigen::Vector3d twistAxisW = twistBodyRot * Eigen::Vector3d::UnitZ();
+        Eigen::Vector3d twistRadial = twistPick.worldPoint;
+        {
+            const Eigen::Vector3d refLocal =
+                Eigen::Vector3d::UnitZ() * twistPick.localPoint.z();
+            mjtNum rotatedRef[3];
+            mju_mulMatVec(rotatedRef, fixture.data->xmat + 9 * twistBody,
+                          refLocal.data(), 3, 3);
+            const Eigen::Vector3d refW(fixture.data->xpos[3 * twistBody] + rotatedRef[0],
+                                       fixture.data->xpos[3 * twistBody + 1] + rotatedRef[1],
+                                       fixture.data->xpos[3 * twistBody + 2] + rotatedRef[2]);
+            twistRadial -= refW;
+        }
+        twistRadial -= twistAxisW * twistAxisW.dot(twistRadial);
+        const double twistRadius = twistRadial.norm();
+        if (twistRadius < 1e-6)
+            return fail("twist test pick point lies on the twist axis");
+        const Eigen::Vector3d twistTangent = twistAxisW.cross(twistRadial / twistRadius);
+
+        {
+            // Twist: grip the surface and turn it about the overridden z axis.
+            // The force must be tangential (perpendicular to both the axis and
+            // the radial direction) and proportional to the virtual twist angle.
+            ForceInteractor interactor;
+            interactor.setMode(InteractionMode::Twist);
+            interactor.settings.twistAxisOverrideEnabled = true;
+            interactor.settings.twistAxisLocalOverride = Eigen::Vector3d::UnitZ();
+            if (!interactor.begin(twistPick, twistPick.worldPoint, viewForward, 0.0))
+                return fail("Twist begin rejected valid pick");
+
+            const double strokeLength = 0.05;
+            const Eigen::Vector3d tangentialStroke = strokeLength * twistTangent;
+            interactor.updatePointerOnPlane(twistPick.worldPoint + tangentialStroke);
+            if (!interactor.computeWrench(*fixture.model, *fixture.data, 0.001, 0.001, wrench))
+                return fail("Twist did not produce a wrench");
+            const double expectedAngle = strokeLength / twistRadius;
+            const double expectedMagnitude =
+                interactor.settings.twistGain * expectedAngle;
+            if (!near(wrench.forceWorld.norm(), expectedMagnitude, 1e-8))
+                return fail("twist force magnitude does not match gain times angle");
+            if (!vectorNear(wrench.forceWorld.normalized(), twistTangent, 1e-8))
+                return fail("twist force is not tangential");
+            if (std::abs(wrench.forceWorld.dot(twistAxisW)) > 1e-8)
+                return fail("twist force has a component along the axis");
+            if (!near(interactor.snapshot().twistAngle, expectedAngle, 1e-9))
+                return fail("snapshot twist angle is wrong");
+            interactor.end(0.001);
+            if (interactor.computeWrench(*fixture.model, *fixture.data, 0.002, 0.001, wrench))
+                return fail("twist force persisted after pointer release");
+        }
+
+        {
+            // twistMaxAngle clamps the turning angle; twistAngleScale allows
+            // angle-dependent force laws.
+            ForceInteractor interactor;
+            interactor.setMode(InteractionMode::Twist);
+            interactor.settings.twistAxisOverrideEnabled = true;
+            interactor.settings.twistAxisLocalOverride = Eigen::Vector3d::UnitZ();
+            interactor.settings.twistMaxAngle = 0.02;
+            if (!interactor.begin(twistPick, twistPick.worldPoint, viewForward, 0.0))
+                return fail("clamped Twist begin failed");
+            // A deliberately huge tangential stroke far beyond the clamp.
+            interactor.updatePointerOnPlane(twistPick.worldPoint + 2.0 * twistTangent);
+            if (!interactor.computeWrench(*fixture.model, *fixture.data, 0.001, 0.001, wrench))
+                return fail("clamped Twist produced no wrench");
+            const double clampedMagnitude =
+                interactor.settings.twistGain * 0.02;
+            const bool directionMatches =
+                std::abs(std::abs(wrench.forceWorld.norm()) - clampedMagnitude) < 1e-9;
+            if (!directionMatches)
+                return fail("twistMaxAngle did not clamp the twist force");
+            interactor.settings.twistAngleScale = [](double) { return 3.0; };
+            if (!interactor.computeWrench(*fixture.model, *fixture.data, 0.002, 0.001, wrench))
+                return fail("scaled Twist produced no wrench");
+            if (!near(wrench.forceWorld.norm(), 3.0 * clampedMagnitude, 1e-9))
+                return fail("twistAngleScale did not scale the twist force");
+            interactor.cancel();
+        }
     } catch (const std::exception& e) {
         std::cerr << "FAIL: exception: " << e.what() << '\n';
         return 1;

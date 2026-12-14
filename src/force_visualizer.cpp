@@ -67,6 +67,7 @@ std::array<float, 4> interactionModeColor(InteractionMode mode) {
     case InteractionMode::Push: return {1.00f, 0.48f, 0.04f, 0.95f};
     case InteractionMode::Kick: return {1.00f, 0.06f, 0.08f, 0.95f};
     case InteractionMode::Hold: return {0.05f, 0.72f, 1.00f, 0.95f};
+    case InteractionMode::Twist: return {0.70f, 0.25f, 1.00f, 0.95f};
     }
     return {1.0f, 1.0f, 1.0f, 1.0f};
 }
@@ -152,6 +153,75 @@ std::vector<mjvGeom> makeForceVisualizationGeoms(
                                  {color[0], color[1], color[2], 0.72f}));
     }
 
+    // Twist visualization: the gripped cylinder axis as a violet line through
+    // the reference point, plus a ring around the attach point whose radius
+    // matches the leveraged surface radius.
+    if (settings.showTwistAxis && snapshot.mode == InteractionMode::Twist &&
+        snapshot.twistAxisWorld.norm() > 1e-9) {
+        const Eigen::Vector3d axisHalf =
+            snapshot.twistAxisWorld * settings.twistAxisHalfLength;
+        pushIfPresent(out, makeConnector(snapshot.twistAxisRefWorld - axisHalf,
+                                         snapshot.twistAxisRefWorld + axisHalf,
+                                         mjGEOM_LINE,
+                                         3.0,
+                                         {0.75f, 0.30f, 1.0f, 0.60f}));
+        // Lever-arm connector from the axis to the gripped surface point.
+        Eigen::Vector3d radial = snapshot.attachWorld - snapshot.twistAxisRefWorld;
+        radial -= snapshot.twistAxisWorld * snapshot.twistAxisWorld.dot(radial);
+        const Eigen::Vector3d axisFoot = snapshot.attachWorld - radial;
+        pushIfPresent(out, makeConnector(axisFoot,
+                                         snapshot.attachWorld,
+                                         mjGEOM_LINE,
+                                         1.5,
+                                         {0.75f, 0.30f, 1.0f, 0.45f}));
+    }
+
+    return out;
+}
+
+std::vector<mjvGeom> makeStoredForceGeoms(
+    const std::vector<StoredForceVisual>& storedForces,
+    const ForceVisualizationSettings& settings) {
+    std::vector<mjvGeom> out;
+    if (!settings.enabled || !settings.showStoredForces)
+        return out;
+
+    for (const StoredForceVisual& stored : storedForces) {
+        const float alpha = stored.active ? 0.95f : 0.30f;
+        const std::array<float, 4> color = {1.0f, 0.85f, 0.05f, alpha};
+        out.push_back(makeSphere(stored.pointWorld,
+                                 settings.attachMarkerRadius * 0.9,
+                                 {1.0f, 0.85f, 0.05f, alpha}));
+        if (stored.forceWorld.norm() > 1e-8) {
+            const Eigen::Vector3d visualForce = scaledVector(
+                stored.forceWorld, settings.meterPerNewton, settings.maxArrowLength);
+            pushIfPresent(out, makeConnector(stored.pointWorld,
+                                             stored.pointWorld + visualForce,
+                                             mjGEOM_ARROW,
+                                             settings.arrowWidth * 0.85,
+                                             color));
+        }
+    }
+    return out;
+}
+
+std::vector<mjvGeom> makeMassSphereGeoms(
+    const std::vector<MassSphereVisual>& spheres,
+    const ForceVisualizationSettings& settings) {
+    std::vector<mjvGeom> out;
+    if (!settings.enabled || !settings.showMassSpheres)
+        return out;
+
+    for (const MassSphereVisual& sphere : spheres) {
+        mjvGeom geom = makeSphere(sphere.centerWorld, sphere.radius,
+                                  {0.55f, 0.05f, 0.05f, 0.96f});
+        geom.emission = 0.12f;
+        geom.castshadow = 1;
+        out.push_back(geom);
+        out.push_back(makeSphere(sphere.centerWorld,
+                                 settings.attachMarkerRadius * 0.55,
+                                 {1.0f, 0.55f, 0.10f, 0.95f}));
+    }
     return out;
 }
 

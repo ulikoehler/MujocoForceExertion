@@ -24,8 +24,10 @@ Display-free checks:
 ## Architecture
 
 - `mujoco_force_exertion` is the robot-agnostic reusable library:
-  camera-projection mouse mapping, geometry picking, Drag/Push/Kick/Hold
-  interaction state machine, and force/moment visualization.
+  camera-projection mouse mapping, geometry picking, Drag/Push/Kick/Hold/Twist
+  interaction state machine, stored-force recall (world-absolute or
+  surface-relative reference frames), runtime mass-sphere attachment, and
+  force/moment visualization.
 - `pinocchio_gravity` is the robot-agnostic Pinocchio gravity-compensation
   wrapper; interaction-only consumers do not need to link it.
 - `fr3_pinocchio` is example-specific Pinocchio support for the Franka FR3.
@@ -39,7 +41,12 @@ Display-free checks:
 - Mode semantics: Drag = transient damped spring target, Push = sustained
   stroke-proportional force, Kick = release-triggered finite half-sine impulse,
   Hold = configurable latch of either the final sustained force vector (default)
-  or the final damped spring target.
+  or the final damped spring target, Twist = tangential turning force from a
+  virtual twist angle about a cylinder axis. Push/Twist expose programmatic
+  travel clamps (pushMaxDistance/twistMaxAngle) and distance/angle-variable
+  force-law callbacks. Mass spheres recompose body inertia exactly (including
+  principal-frame re-diagonalization) and refresh via mj_setConst; removal
+  restores the original model bit-for-bit.
 
 ## Dependencies
 
