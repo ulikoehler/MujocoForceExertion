@@ -30,7 +30,9 @@ Display-free checks:
   wrapper; interaction-only consumers do not need to link it.
 - `fr3_pinocchio` is example-specific Pinocchio support for the Franka FR3.
 - `examples/fr3_gravcomp.cpp` owns only the GLFW/ImGui viewer adapter and the
-  FR3 gravity-compensation loop.
+  FR3 gravity-compensation loop. It has both a detailed control panel and a
+  compact click-through in-viewport HUD (toggle with H) showing mode, phase,
+  applied/preview state, force magnitude/vector, moment, body, and command.
 - Mouse x/y is perspective-unprojected onto the camera plane at the picked
   depth; the mouse wheel during capture adds the third coordinate along the
   camera-forward axis. Framebuffer/window scaling is handled for high-DPI.

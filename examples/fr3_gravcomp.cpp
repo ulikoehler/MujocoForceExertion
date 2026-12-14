@@ -53,6 +53,7 @@ struct App {
 
     bool gravityCompensation = true;
     bool running = true;
+    bool showHud = true;
     double speed = 1.0;
 
     bool leftButton = false;
@@ -245,6 +246,9 @@ void keyCallback(GLFWwindow* window, int key, int scancode, int action, int mods
     case GLFW_KEY_F:
         app.forceVizSettings.enabled = !app.forceVizSettings.enabled;
         break;
+    case GLFW_KEY_H:
+        app.showHud = !app.showHud;
+        break;
     case GLFW_KEY_ESCAPE:
         if (app.interactor.snapshot().visible)
             app.interactor.cancel();
@@ -311,6 +315,95 @@ void drawModeHelp(InteractionMode mode) {
     }
 }
 
+const char* hudPhaseText(const InteractionSnapshot& snapshot) {
+    if (!snapshot.visible)
+        return "ready";
+    switch (snapshot.phase) {
+    case InteractionPhase::PointerCapture: return "capturing";
+    case InteractionPhase::LatchedHold: return "latched";
+    case InteractionPhase::KickPulse: return "kick pulse";
+    case InteractionPhase::Idle: break;
+    }
+    return "ready";
+}
+
+/// Compact click-through status overlay inside the MuJoCo viewport. The large
+/// control panel remains available for tuning; this HUD keeps the essential
+/// mode/force state visible even while focusing on the robot.
+void drawHud(App& app) {
+    if (!app.showHud)
+        return;
+
+    const InteractionSnapshot& snapshot = app.interactor.snapshot();
+    const bool interacting = snapshot.visible;
+    const InteractionMode mode = interacting ? snapshot.mode : app.interactor.mode();
+    const std::array<float, 4> modeColorArray = interactionModeColor(mode);
+    const ImVec4 modeColor(modeColorArray[0], modeColorArray[1],
+                           modeColorArray[2], 1.0f);
+
+    const ImGuiIO& io = ImGui::GetIO();
+    constexpr float hudWidth = 280.0f;
+    int hudRows = interacting ? 8 : 6;
+    if (interacting && mode == InteractionMode::Hold)
+        ++hudRows;
+    if (interacting && mode == InteractionMode::Kick && snapshot.kickImpulse.norm() > 1e-9)
+        ++hudRows;
+    const float hudHeight = 2.0f * ImGui::GetStyle().WindowPadding.y +
+                            hudRows * ImGui::GetTextLineHeightWithSpacing() + 4.0f;
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - hudWidth - 16.0f, 16.0f),
+                            ImGuiCond_Always, ImVec2(0.0f, 0.0f));
+    ImGui::SetNextWindowSize(ImVec2(hudWidth, hudHeight), ImGuiCond_Always);
+    ImGui::SetNextWindowBgAlpha(0.46f);
+    constexpr ImGuiWindowFlags flags =
+        ImGuiWindowFlags_NoDecoration |
+        ImGuiWindowFlags_NoSavedSettings |
+        ImGuiWindowFlags_NoFocusOnAppearing |
+        ImGuiWindowFlags_NoNav |
+        ImGuiWindowFlags_NoMove |
+        ImGuiWindowFlags_NoInputs;
+
+    ImGui::Begin("##force-interaction-hud", nullptr, flags);
+
+    ImGui::TextColored(modeColor, "%s", interactionModeName(mode));
+    ImGui::SameLine();
+    ImGui::TextDisabled("| %s", hudPhaseText(snapshot));
+
+    if (!interacting) {
+        ImGui::TextDisabled("no interaction selected");
+    } else if (snapshot.wrenchActive) {
+        ImGui::TextColored(ImVec4(0.25f, 1.0f, 0.35f, 1.0f), "force applied");
+    } else {
+        ImGui::TextColored(ImVec4(1.0f, 0.78f, 0.15f, 1.0f), "preview only");
+    }
+
+    const double forceNorm = snapshot.forceWorld.norm();
+    const double forceLimit = std::max(1e-9, app.interactor.settings.maxForce);
+    const double fraction = std::clamp(forceNorm / forceLimit, 0.0, 1.0);
+    char barOverlay[80];
+    std::snprintf(barOverlay, sizeof(barOverlay), "%.1f / %.0f N",
+                  forceNorm, forceLimit);
+    ImGui::ProgressBar(static_cast<float>(fraction), ImVec2(240.0f, 0.0f),
+                       barOverlay);
+    ImGui::Text("F [%+.1f %+.1f %+.1f] N",
+                snapshot.forceWorld.x(), snapshot.forceWorld.y(), snapshot.forceWorld.z());
+    ImGui::Text("|M| %.2f Nm about body CoM", snapshot.torqueWorld.norm());
+
+    if (interacting) {
+        ImGui::Text("body: %s", bodyNameOrUnknown(*app.model, snapshot.body));
+        ImGui::Text("|u| %.3f m   depth %+.3f m",
+                    snapshot.commandDisplacement.norm(), snapshot.depthOffset);
+        if (mode == InteractionMode::Hold)
+            ImGui::Text("hold: %s", holdBehaviorName(app.interactor.settings.holdBehavior));
+        if (mode == InteractionMode::Kick && snapshot.kickImpulse.norm() > 1e-9)
+            ImGui::Text("kick impulse %.2f Ns", snapshot.kickImpulse.norm());
+    } else {
+        ImGui::TextDisabled("left-click a robot geometry to begin");
+    }
+
+    ImGui::TextDisabled("H hide HUD   F vectors");
+    ImGui::End();
+}
+
 void drawPanel(App& app) {
     ImGui::SetNextWindowPos(ImVec2(14, 14), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(ImVec2(430, 620), ImGuiCond_FirstUseEver);
@@ -364,6 +457,7 @@ void drawPanel(App& app) {
 
     if (ImGui::CollapsingHeader("Visualization", ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::Checkbox("show force vectors (F)", &app.forceVizSettings.enabled);
+        ImGui::Checkbox("show compact HUD (H)", &app.showHud);
         ImGui::Checkbox("show mouse command", &app.forceVizSettings.showCommandVector);
         ImGui::Checkbox("show target marker", &app.forceVizSettings.showTarget);
         ImGui::Checkbox("show XYZ components", &app.forceVizSettings.showWorldComponents);
@@ -411,7 +505,7 @@ void drawPanel(App& app) {
     ImGui::BulletText("Mouse wheel while captured adds the third component along camera forward.");
     ImGui::BulletText("Rotate the camera before picking to orient the force plane in world coordinates.");
     ImGui::BulletText("Alt+left or empty-space drag: orbit. Right drag: pan. Middle/wheel: zoom.");
-    ImGui::BulletText("Keys: 1-4 mode, Space run/pause, R reset, C cancel, F vectors.");
+    ImGui::BulletText("Keys: 1-4 mode, Space run/pause, R reset, C cancel, F vectors, H HUD.");
 
     ImGui::End();
 }
@@ -575,23 +669,53 @@ int renderSmoke(const std::string& modelPath, const std::string& outputPath) {
     const mjrRect viewport{0, 0, width, height};
     mjr_render(viewport, &scene, &renderContext);
 
+    // The EGL context is a real OpenGL context, so the same ImGui HUD used by
+    // the interactive viewer can be rendered and regression-tested headlessly.
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGui::StyleColorsDark();
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(static_cast<float>(width), static_cast<float>(height));
+    io.DeltaTime = 1.0f / 60.0f;
+    ImGui_ImplOpenGL2_Init();
+    ImGui_ImplOpenGL2_NewFrame();
+    ImGui::NewFrame();
+    App hudApp;
+    hudApp.model = model;
+    hudApp.data = data;
+    hudApp.interactor = interactor;
+    drawHud(hudApp);
+    ImGui::Render();
+    ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
+    ImGui_ImplOpenGL2_Shutdown();
+    ImGui::DestroyContext();
+
     std::vector<unsigned char> rgb(3 * width * height);
     mjr_readPixels(rgb.data(), nullptr, viewport, &renderContext);
     int orangePixels = 0;
+    int hudOrangePixels = 0;
     int nonBlackPixels = 0;
-    for (int i = 0; i < width * height; ++i) {
-        const unsigned char r = rgb[3 * i];
-        const unsigned char g = rgb[3 * i + 1];
-        const unsigned char b = rgb[3 * i + 2];
-        nonBlackPixels += (r + g + b) > 12;
-        orangePixels += r > 140 && g > 35 && g < 190 && b < 110;
+    for (int logicalY = 0; logicalY < height; ++logicalY) {
+        const int memoryY = height - 1 - logicalY;
+        for (int x = 0; x < width; ++x) {
+            const int i = memoryY * width + x;
+            const unsigned char r = rgb[3 * i];
+            const unsigned char g = rgb[3 * i + 1];
+            const unsigned char b = rgb[3 * i + 2];
+            nonBlackPixels += (r + g + b) > 12;
+            const bool orange = r > 140 && g > 35 && g < 190 && b < 110;
+            const bool inHud = logicalY < 240 && x >= width - 310;
+            orangePixels += orange && !inHud;
+            hudOrangePixels += orange && inHud;
+        }
     }
     if (!writePpm(outputPath.c_str(), rgb.data(), width, height)) {
         std::cerr << "failed to write " << outputPath << '\n';
         return 1;
     }
     std::cout << "render smoke: wrote " << outputPath << ", non-black pixels "
-              << nonBlackPixels << ", orange force pixels " << orangePixels << '\n';
+              << nonBlackPixels << ", orange force pixels " << orangePixels
+              << ", HUD orange pixels " << hudOrangePixels << '\n';
 
     mjv_freeScene(&scene);
     mjr_freeContext(&renderContext);
@@ -600,7 +724,7 @@ int renderSmoke(const std::string& modelPath, const std::string& outputPath) {
     eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     eglDestroyContext(display, context);
     eglTerminate(display);
-    if (nonBlackPixels < 1000 || orangePixels < 8)
+    if (nonBlackPixels < 1000 || orangePixels < 8 || hudOrangePixels < 4)
         return 2;
     return 0;
 }
@@ -729,6 +853,7 @@ int main(int argc, char** argv) {
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
         drawPanel(app);
+        drawHud(app);
         ImGui::Render();
 
         int framebufferWidth = 1, framebufferHeight = 1;
