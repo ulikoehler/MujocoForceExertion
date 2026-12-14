@@ -22,27 +22,83 @@ list(APPEND CMAKE_PREFIX_PATH "${PINOCCHIO_ROOT}")
 include(ResolveEigen)
 include(ResolvePinocchio)
 
-# MuJoCo is used by the reusable interaction library itself. Prefer a system
-# installation and otherwise fetch the same prebuilt release lineage used by
-# TetherRobotControl's test harness.
+# MuJoCo is used by the reusable interaction library itself. This project
+# requires the MuJoCo 4.x C API. Prefer a compatible system installation; if the
+# discovered system headers are not 4.x, fall back to the pinned prebuilt 4.0.1
+# package rather than compiling against an incompatible API.
 include(FetchContent)
+
+function(mfe_mujoco_version_header include_dir version_var)
+    set(${version_var} "" PARENT_SCOPE)
+    if(NOT include_dir)
+        return()
+    endif()
+    set(_header "${include_dir}/mujoco/mujoco.h")
+    if(NOT EXISTS "${_header}")
+        return()
+    endif()
+    file(STRINGS "${_header}" _lines
+        REGEX "^[ \t]*#[ \t]*define[ \t]+mjVERSION_HEADER[ \t]+[0-9]+")
+    if(NOT _lines)
+        return()
+    endif()
+    list(GET _lines 0 _line)
+    string(REGEX MATCH "mjVERSION_HEADER[ \t]+([0-9]+)" _match "${_line}")
+    if(CMAKE_MATCH_1)
+        set(${version_var} "${CMAKE_MATCH_1}" PARENT_SCOPE)
+    endif()
+endfunction()
+
 find_path(MUJOCO_INCLUDE_DIR mujoco/mujoco.h)
 find_library(MUJOCO_LIBRARY mujoco)
-if(NOT MUJOCO_INCLUDE_DIR OR NOT MUJOCO_LIBRARY)
+
+set(MFE_MUJOCO_USABLE OFF)
+if(MUJOCO_INCLUDE_DIR AND MUJOCO_LIBRARY)
+    mfe_mujoco_version_header("${MUJOCO_INCLUDE_DIR}" _mfe_mujoco_version)
+    if(_mfe_mujoco_version AND _mfe_mujoco_version GREATER_EQUAL 4000000 AND
+       _mfe_mujoco_version LESS 5000000)
+        set(MFE_MUJOCO_USABLE ON)
+    else()
+        message(STATUS
+            "Ignoring incompatible MuJoCo at ${MUJOCO_INCLUDE_DIR} "
+            "(mjVERSION_HEADER=${_mfe_mujoco_version}); MuJoCo 4.x required")
+    endif()
+endif()
+
+if(NOT MFE_MUJOCO_USABLE)
     FetchContent_Declare(mujoco_prebuilt
         URL https://github.com/google-deepmind/mujoco/releases/download/4.0.1/mujoco-4.0.1-linux-x86_64.tar.gz
         URL_HASH SHA256=8df1308b2900a4ed6c18717ebbc9d66d53ab3fe7a4da860a7d5b21f94607299d
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     )
     FetchContent_MakeAvailable(mujoco_prebuilt)
-    find_path(MUJOCO_INCLUDE_DIR mujoco/mujoco.h
-        PATHS ${mujoco_prebuilt_SOURCE_DIR}/include NO_DEFAULT_PATH)
-    find_library(MUJOCO_LIBRARY mujoco
-        PATHS ${mujoco_prebuilt_SOURCE_DIR}/lib NO_DEFAULT_PATH)
+    set(MUJOCO_INCLUDE_DIR "${mujoco_prebuilt_SOURCE_DIR}/include"
+        CACHE PATH "MuJoCo include directory" FORCE)
+    set(MUJOCO_LIBRARY "${mujoco_prebuilt_SOURCE_DIR}/lib/libmujoco.so"
+        CACHE FILEPATH "MuJoCo library" FORCE)
 endif()
+
 if(NOT MUJOCO_INCLUDE_DIR OR NOT MUJOCO_LIBRARY)
     message(FATAL_ERROR "MuJoCo headers/library not found")
 endif()
+
+mfe_mujoco_version_header("${MUJOCO_INCLUDE_DIR}" MFE_MUJOCO_VERSION_HEADER)
+if(NOT MFE_MUJOCO_VERSION_HEADER)
+    message(FATAL_ERROR
+        "Could not determine MuJoCo version from "
+        "${MUJOCO_INCLUDE_DIR}/mujoco/mujoco.h")
+endif()
+if(MFE_MUJOCO_VERSION_HEADER LESS 4000000 OR
+   MFE_MUJOCO_VERSION_HEADER GREATER_EQUAL 5000000)
+    message(FATAL_ERROR
+        "MuJoCo 4.x required, but ${MUJOCO_INCLUDE_DIR} provides "
+        "mjVERSION_HEADER=${MFE_MUJOCO_VERSION_HEADER}. Install MuJoCo 4.x or "
+        "remove the incompatible MuJoCo installation so CMake can fetch 4.0.1.")
+endif()
+message(STATUS
+    "Using MuJoCo mjVERSION_HEADER=${MFE_MUJOCO_VERSION_HEADER} "
+    "(${MUJOCO_INCLUDE_DIR})")
+
 add_library(mujoco::mujoco SHARED IMPORTED GLOBAL)
 set_target_properties(mujoco::mujoco PROPERTIES
     IMPORTED_LOCATION "${MUJOCO_LIBRARY}"

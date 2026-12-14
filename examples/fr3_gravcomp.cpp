@@ -70,11 +70,7 @@ struct App {
 };
 
 void moveCamera(App& app, int action, double dx, double dy) {
-#if defined(mjVERSION_HEADER) && mjVERSION_HEADER >= 300 && mjVERSION_HEADER < 400
-    mjv_moveCamera(app.model, action, dx, dy, &app.scene, &app.camera);
-#else
     mjv_moveCamera(app.model, action, dx, dy, &app.camera);
-#endif
 }
 
 Viewport currentViewport(GLFWwindow* window) {
